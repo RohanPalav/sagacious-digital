@@ -1,0 +1,120 @@
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  SERVICE_ADMIN
+}
+
+enum ServiceCategory {
+  SOFTWARE_SOLUTIONS
+  HARDWARE_IT
+  ARTIFICIAL_INTELLIGENCE
+  CLOUD_SOLUTIONS
+  MOBILE_APPLICATIONS
+  DIGITAL_MARKETING
+}
+
+enum EnquiryStatus {
+  NEW
+  IN_PROGRESS
+  RESOLVED
+}
+
+model Admin {
+  id            String           @id @default(uuid()) @db.Char(36)
+  name          String           @db.VarChar(150)
+  email         String           @unique @db.VarChar(191)
+  passwordHash  String           @db.VarChar(255)
+  role          AdminRole        @default(SERVICE_ADMIN)
+  managedService ServiceCategory?
+  isActive      Boolean          @default(true)
+
+  notes         EnquiryNote[]
+  activities    EnquiryActivity[]
+  sessions      AdminSession[]
+
+  createdAt     DateTime         @default(now()) @db.DateTime(3)
+  updatedAt     DateTime         @updatedAt @db.DateTime(3)
+
+    @@unique([role, managedService])
+}
+
+model Enquiry {
+  id         String        @id @default(uuid()) @db.Char(36)
+  fullName   String        @db.VarChar(150)
+  email      String        @db.VarChar(191)
+  phone      String        @db.VarChar(30)
+  company    String?       @db.VarChar(191)
+  service    String        @db.VarChar(100)
+  message    String        @db.Text
+  status     EnquiryStatus @default(NEW)
+
+  notes      EnquiryNote[]
+  activities EnquiryActivity[]
+
+  createdAt  DateTime      @default(now()) @db.DateTime(3)
+  updatedAt  DateTime      @updatedAt @db.DateTime(3)
+
+  @@index([status, createdAt])
+  @@index([email])
+  @@index([service, createdAt])
+}
+
+model EnquiryNote {
+  id        String   @id @default(uuid()) @db.Char(36)
+  content   String   @db.Text
+
+  enquiryId String   @db.Char(36)
+  adminId   String   @db.Char(36)
+
+  enquiry   Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now()) @db.DateTime(3)
+  updatedAt DateTime @updatedAt @db.DateTime(3)
+
+  @@index([enquiryId, createdAt])
+  @@index([adminId])
+}
+
+model EnquiryActivity {
+  id          String         @id @default(uuid()) @db.Char(36)
+  action      String         @db.VarChar(100)
+  description String?        @db.Text
+
+  oldStatus   EnquiryStatus?
+  newStatus   EnquiryStatus?
+
+  enquiryId   String         @db.Char(36)
+  adminId     String?        @db.Char(36)
+
+  enquiry     Enquiry        @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  admin       Admin?         @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  createdAt   DateTime       @default(now()) @db.DateTime(3)
+
+  @@index([enquiryId, createdAt])
+  @@index([adminId])
+}
+
+model AdminSession {
+  id        String    @id @default(uuid()) @db.Char(36)
+  tokenHash String    @unique @db.Char(64)
+
+  adminId   String    @db.Char(36)
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  expiresAt DateTime  @db.DateTime(3)
+  revokedAt DateTime? @db.DateTime(3)
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+
+  @@index([adminId, expiresAt])
+}

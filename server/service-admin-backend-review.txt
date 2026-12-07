@@ -1,0 +1,1377 @@
+﻿
+========== prisma\schema.prisma ==========
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "mysql"
+}
+
+enum AdminRole {
+  SUPER_ADMIN
+  SERVICE_ADMIN
+}
+
+enum ServiceCategory {
+  SOFTWARE_SOLUTIONS
+  HARDWARE_IT
+  ARTIFICIAL_INTELLIGENCE
+  CLOUD_SOLUTIONS
+  MOBILE_APPLICATIONS
+  DIGITAL_MARKETING
+}
+
+enum EnquiryStatus {
+  NEW
+  IN_PROGRESS
+  RESOLVED
+}
+
+model Admin {
+  id            String           @id @default(uuid()) @db.Char(36)
+  name          String           @db.VarChar(150)
+  email         String           @unique @db.VarChar(191)
+  passwordHash  String           @db.VarChar(255)
+  role          AdminRole        @default(SERVICE_ADMIN)
+  managedService ServiceCategory?
+  isActive      Boolean          @default(true)
+
+  notes         EnquiryNote[]
+  activities    EnquiryActivity[]
+  sessions      AdminSession[]
+
+  createdAt     DateTime         @default(now()) @db.DateTime(3)
+  updatedAt     DateTime         @updatedAt @db.DateTime(3)
+
+  @@index([role, managedService])
+}
+
+model Enquiry {
+  id         String        @id @default(uuid()) @db.Char(36)
+  fullName   String        @db.VarChar(150)
+  email      String        @db.VarChar(191)
+  phone      String        @db.VarChar(30)
+  company    String?       @db.VarChar(191)
+  service    String        @db.VarChar(100)
+  message    String        @db.Text
+  status     EnquiryStatus @default(NEW)
+
+  notes      EnquiryNote[]
+  activities EnquiryActivity[]
+
+  createdAt  DateTime      @default(now()) @db.DateTime(3)
+  updatedAt  DateTime      @updatedAt @db.DateTime(3)
+
+  @@index([status, createdAt])
+  @@index([email])
+  @@index([service, createdAt])
+}
+
+model EnquiryNote {
+  id        String   @id @default(uuid()) @db.Char(36)
+  content   String   @db.Text
+
+  enquiryId String   @db.Char(36)
+  adminId   String   @db.Char(36)
+
+  enquiry   Enquiry  @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  admin     Admin    @relation(fields: [adminId], references: [id], onDelete: Restrict)
+
+  createdAt DateTime @default(now()) @db.DateTime(3)
+  updatedAt DateTime @updatedAt @db.DateTime(3)
+
+  @@index([enquiryId, createdAt])
+  @@index([adminId])
+}
+
+model EnquiryActivity {
+  id          String         @id @default(uuid()) @db.Char(36)
+  action      String         @db.VarChar(100)
+  description String?        @db.Text
+
+  oldStatus   EnquiryStatus?
+  newStatus   EnquiryStatus?
+
+  enquiryId   String         @db.Char(36)
+  adminId     String?        @db.Char(36)
+
+  enquiry     Enquiry        @relation(fields: [enquiryId], references: [id], onDelete: Cascade)
+  admin       Admin?         @relation(fields: [adminId], references: [id], onDelete: SetNull)
+
+  createdAt   DateTime       @default(now()) @db.DateTime(3)
+
+  @@index([enquiryId, createdAt])
+  @@index([adminId])
+}
+
+model AdminSession {
+  id        String    @id @default(uuid()) @db.Char(36)
+  tokenHash String    @unique @db.Char(64)
+
+  adminId   String    @db.Char(36)
+  admin     Admin     @relation(fields: [adminId], references: [id], onDelete: Cascade)
+
+  expiresAt DateTime  @db.DateTime(3)
+  revokedAt DateTime? @db.DateTime(3)
+  createdAt DateTime  @default(now()) @db.DateTime(3)
+
+  @@index([adminId, expiresAt])
+}
+
+
+========== src\types\express.d.ts ==========
+import type { AdminRole } from "../generated/prisma/client.js";
+
+declare global {
+  namespace Express {
+    interface Request {
+      admin?: {
+        id: string;
+        name: string;
+        email: string;
+        role: AdminRole;
+      };
+    }
+  }
+}
+
+export {};
+
+
+========== src\middleware\authenticateAdmin.ts ==========
+import type { RequestHandler } from "express";
+
+import { getAdminFromSession } from "../services/adminAuth.service.js";
+
+export const authenticateAdmin: RequestHandler = async (req, res, next) => {
+  try {
+    const token = req.cookies?.admin_session;
+
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication is required.",
+      });
+      return;
+    }
+
+    const session = await getAdminFromSession(token);
+
+    if (!session) {
+      res.clearCookie("admin_session", {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/api/admin",
+      });
+
+      res.status(401).json({
+        success: false,
+        message: "Your session has expired. Please log in again.",
+      });
+      return;
+    }
+
+    req.admin = session.admin;
+
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+export function requireRole(
+  ...allowedRoles: Array<"SUPER_ADMIN" | "ADMIN">
+): RequestHandler {
+  return (req, res, next) => {
+    if (!req.admin || !allowedRoles.includes(req.admin.role)) {
+      res.status(403).json({
+        success: false,
+        message: "You do not have permission to perform this action.",
+      });
+      return;
+    }
+
+    next();
+  };
+}
+
+export const verifyAdminOrigin: RequestHandler = (req, res, next) => {
+  const allowedOrigin = process.env.CLIENT_URL || "http://localhost:3000";
+
+  const requestOrigin = req.get("origin");
+
+  if (!requestOrigin || requestOrigin !== allowedOrigin) {
+    res.status(403).json({
+      success: false,
+      message: "This request origin is not permitted.",
+    });
+    return;
+  }
+
+  next();
+};
+
+
+========== src\services\adminAuth.service.ts ==========
+import { createHash, randomBytes } from "node:crypto";
+
+import { prisma } from "../config/prisma.js";
+import { verifyPassword } from "../utils/password.js";
+
+const SESSION_DURATION_MS = 8 * 60 * 60 * 1000;
+
+function hashSessionToken(token: string): string {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+export async function loginAdmin(email: string, password: string) {
+  const admin = await prisma.admin.findUnique({
+    where: {
+      email: email.toLowerCase(),
+    },
+  });
+
+  if (!admin || !admin.isActive) {
+    return null;
+  }
+
+  const passwordMatches = await verifyPassword(password, admin.passwordHash);
+
+  if (!passwordMatches) {
+    return null;
+  }
+
+  const token = randomBytes(32).toString("hex");
+  const expiresAt = new Date(Date.now() + SESSION_DURATION_MS);
+
+  await prisma.adminSession.create({
+    data: {
+      tokenHash: hashSessionToken(token),
+      adminId: admin.id,
+      expiresAt,
+    },
+  });
+
+  return {
+    token,
+    expiresAt,
+    admin: {
+      id: admin.id,
+      name: admin.name,
+      email: admin.email,
+      role: admin.role,
+    },
+  };
+}
+
+export async function getAdminFromSession(token: string) {
+  const tokenHash = hashSessionToken(token);
+
+  const session = await prisma.adminSession.findFirst({
+    where: {
+      tokenHash,
+      revokedAt: null,
+      expiresAt: {
+        gt: new Date(),
+      },
+      admin: {
+        isActive: true,
+      },
+    },
+    select: {
+      id: true,
+      admin: {
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          isActive: true,
+        },
+      },
+    },
+  });
+
+  if (!session || !session.admin.isActive) {
+    return null;
+  }
+
+  return {
+    sessionId: session.id,
+    admin: {
+      id: session.admin.id,
+      name: session.admin.name,
+      email: session.admin.email,
+      role: session.admin.role,
+    },
+  };
+}
+
+export async function revokeAdminSession(token: string): Promise<void> {
+  const tokenHash = hashSessionToken(token);
+
+  await prisma.adminSession.updateMany({
+    where: {
+      tokenHash,
+      revokedAt: null,
+    },
+    data: {
+      revokedAt: new Date(),
+    },
+  });
+}
+
+
+========== src\services\adminAccount.service.ts ==========
+import { prisma } from "../config/prisma.js";
+import { hashPassword, verifyPassword } from "../utils/password.js";
+
+export async function listAdministrators() {
+  return prisma.admin.findMany({
+    orderBy: [{ role: "asc" }, { createdAt: "desc" }],
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      isActive: true,
+      createdAt: true,
+      updatedAt: true,
+    },
+  });
+}
+
+export async function createAdministrator(input: {
+  name: string;
+  email: string;
+  password: string;
+}) {
+  const passwordHash = await hashPassword(input.password);
+
+  return prisma.admin.create({
+    data: {
+      name: input.name,
+      email: input.email.toLowerCase(),
+      passwordHash,
+      role: "ADMIN",
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      isActive: true,
+      createdAt: true,
+    },
+  });
+}
+
+export async function updateAdministratorStatus(
+  targetAdminId: string,
+  currentAdminId: string,
+  isActive: boolean,
+) {
+  if (targetAdminId === currentAdminId) {
+    return { error: "SELF_DEACTIVATION" as const };
+  }
+
+  return prisma.$transaction(
+    async (transaction) => {
+      const target = await transaction.admin.findUnique({
+        where: { id: targetAdminId },
+        select: {
+          id: true,
+          role: true,
+          isActive: true,
+        },
+      });
+
+      if (!target) {
+        return { error: "NOT_FOUND" as const };
+      }
+
+      if (target.isActive === isActive) {
+        return {
+          error: null,
+          unchanged: true as const,
+          administrator: target,
+        };
+      }
+
+      if (!isActive && target.role === "SUPER_ADMIN") {
+        const activeSuperAdmins = await transaction.admin.count({
+          where: {
+            role: "SUPER_ADMIN",
+            isActive: true,
+          },
+        });
+
+        if (activeSuperAdmins <= 1) {
+          return { error: "LAST_ACTIVE_SUPER_ADMIN" as const };
+        }
+      }
+
+      const administrator = await transaction.admin.update({
+        where: { id: targetAdminId },
+        data: { isActive },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          role: true,
+          isActive: true,
+          updatedAt: true,
+        },
+      });
+
+      if (!isActive) {
+        await transaction.adminSession.updateMany({
+          where: {
+            adminId: targetAdminId,
+            revokedAt: null,
+          },
+          data: {
+            revokedAt: new Date(),
+          },
+        });
+      }
+
+      return {
+        error: null,
+        unchanged: false as const,
+        administrator,
+      };
+    },
+    {
+      isolationLevel: "Serializable",
+    },
+  );
+}
+
+export async function updateAdministratorProfile(
+  adminId: string,
+  input: { name: string; email: string },
+) {
+  return prisma.admin.update({
+    where: { id: adminId },
+    data: {
+      name: input.name,
+      email: input.email.toLowerCase(),
+    },
+    select: {
+      id: true,
+      name: true,
+      email: true,
+      role: true,
+      isActive: true,
+    },
+  });
+}
+
+export async function changeAdministratorPassword(
+  adminId: string,
+  currentPassword: string,
+  newPassword: string,
+) {
+  const administrator = await prisma.admin.findUnique({
+    where: { id: adminId },
+    select: {
+      id: true,
+      passwordHash: true,
+    },
+  });
+
+  if (!administrator) {
+    return { error: "NOT_FOUND" as const };
+  }
+
+  const passwordMatches = await verifyPassword(
+    currentPassword,
+    administrator.passwordHash,
+  );
+
+  if (!passwordMatches) {
+    return { error: "INVALID_CURRENT_PASSWORD" as const };
+  }
+
+  const passwordHash = await hashPassword(newPassword);
+
+  await prisma.$transaction(async (transaction) => {
+    await transaction.admin.update({
+      where: { id: adminId },
+      data: { passwordHash },
+    });
+
+    // Revoke every existing session, including the current one.
+    await transaction.adminSession.updateMany({
+      where: {
+        adminId,
+        revokedAt: null,
+      },
+      data: {
+        revokedAt: new Date(),
+      },
+    });
+  });
+
+  return { error: null as null };
+}
+
+
+========== src\controllers\adminAccount.controller.ts ==========
+import type { Request, Response, NextFunction } from "express";
+import { z } from "zod";
+
+import {
+  changeAdministratorPassword,
+  createAdministrator,
+  listAdministrators,
+  updateAdministratorProfile,
+  updateAdministratorStatus,
+} from "../services/adminAccount.service.js";
+
+const createAdministratorSchema = z.object({
+  name: z.string().trim().min(2).max(150),
+  email: z
+    .string()
+    .trim()
+    .email()
+    .max(191)
+    .transform((value) => value.toLowerCase()),
+  password: z.string().min(12).max(128),
+});
+
+const updateProfileSchema = z.object({
+  name: z.string().trim().min(2).max(150),
+  email: z
+    .string()
+    .trim()
+    .email()
+    .max(191)
+    .transform((value) => value.toLowerCase()),
+});
+
+const changePasswordSchema = z.object({
+  currentPassword: z.string().min(1).max(128),
+  newPassword: z.string().min(12).max(128),
+});
+
+const updateStatusSchema = z.object({
+  isActive: z.boolean(),
+});
+
+function isUniqueConstraintError(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    error.code === "P2002"
+  );
+}
+
+export async function getAdministrators(
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const administrators = await listAdministrators();
+
+    res.status(200).json({
+      success: true,
+      data: administrators,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function addAdministrator(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const parsed = createAdministratorSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Please check the administrator details.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const administrator = await createAdministrator(parsed.data);
+
+    res.status(201).json({
+      success: true,
+      message: "Administrator created successfully.",
+      data: administrator,
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      res.status(409).json({
+        success: false,
+        message: "An administrator with this email address already exists.",
+      });
+      return;
+    }
+
+    next(error);
+  }
+}
+
+export async function changeAdministratorStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const targetAdminId = req.params.id;
+    const currentAdminId = req.admin?.id;
+
+    if (typeof targetAdminId !== "string" || !targetAdminId.trim()) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid administrator ID.",
+      });
+      return;
+    }
+
+    if (!currentAdminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+      return;
+    }
+
+    const parsed = updateStatusSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "A valid account status is required.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const result = await updateAdministratorStatus(
+      targetAdminId,
+      currentAdminId,
+      parsed.data.isActive,
+    );
+
+    if (result.error === "SELF_DEACTIVATION") {
+      res.status(400).json({
+        success: false,
+        message: "You cannot deactivate your own administrator account.",
+      });
+      return;
+    }
+
+    if (result.error === "NOT_FOUND") {
+      res.status(404).json({
+        success: false,
+        message: "Administrator not found.",
+      });
+      return;
+    }
+
+    if (result.error === "LAST_ACTIVE_SUPER_ADMIN") {
+      res.status(409).json({
+        success: false,
+        message: "The last active Super Admin cannot be deactivated.",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: result.unchanged
+        ? "The administrator account already has this status."
+        : "Administrator status updated successfully.",
+      data: result.administrator,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function updateOwnProfile(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const adminId = req.admin?.id;
+
+    if (!adminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+      return;
+    }
+
+    const parsed = updateProfileSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Please check your profile details.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const administrator = await updateAdministratorProfile(
+      adminId,
+      parsed.data,
+    );
+
+    res.status(200).json({
+      success: true,
+      message: "Your profile has been updated successfully.",
+      data: administrator,
+    });
+  } catch (error) {
+    if (isUniqueConstraintError(error)) {
+      res.status(409).json({
+        success: false,
+        message:
+          "This email address is already associated with another account.",
+      });
+      return;
+    }
+
+    next(error);
+  }
+}
+
+export async function updateOwnPassword(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const adminId = req.admin?.id;
+
+    if (!adminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+      return;
+    }
+
+    const parsed = changePasswordSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Please check the password requirements.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    if (parsed.data.currentPassword === parsed.data.newPassword) {
+      res.status(400).json({
+        success: false,
+        message:
+          "Your new password must be different from your current password.",
+      });
+      return;
+    }
+
+    const result = await changeAdministratorPassword(
+      adminId,
+      parsed.data.currentPassword,
+      parsed.data.newPassword,
+    );
+
+    if (result.error === "INVALID_CURRENT_PASSWORD") {
+      res.status(400).json({
+        success: false,
+        message: "Your current password is incorrect.",
+      });
+      return;
+    }
+
+    if (result.error === "NOT_FOUND") {
+      res.status(404).json({
+        success: false,
+        message: "Administrator account not found.",
+      });
+      return;
+    }
+
+    // Password changes revoke all sessions, including the current session.
+    res.clearCookie("admin_session", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      path: "/api/admin",
+    });
+
+    res.status(200).json({
+      success: true,
+      message: "Password changed successfully. Please log in again.",
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+========== src\services\admin.service.ts ==========
+import { prisma } from "../config/prisma.js";
+
+import type { EnquiryStatus } from "../generated/prisma/client.js";
+
+interface EnquiryListOptions {
+  page: number;
+  limit: number;
+  search?: string;
+  status?: EnquiryStatus;
+  service?: string;
+  sortBy: "createdAt" | "updatedAt" | "fullName";
+  sortOrder: "asc" | "desc";
+}
+
+export async function getDashboardData() {
+  const [
+    total,
+    newCount,
+    inProgress,
+    resolved,
+    recentEnquiries,
+    serviceBreakdown,
+  ] = await Promise.all([
+    prisma.enquiry.count(),
+    prisma.enquiry.count({ where: { status: "NEW" } }),
+    prisma.enquiry.count({ where: { status: "IN_PROGRESS" } }),
+    prisma.enquiry.count({ where: { status: "RESOLVED" } }),
+    prisma.enquiry.findMany({
+      take: 8,
+      orderBy: { createdAt: "desc" },
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        service: true,
+        status: true,
+        createdAt: true,
+      },
+    }),
+    prisma.enquiry.groupBy({
+      by: ["service"],
+      _count: { _all: true },
+      orderBy: { _count: { service: "desc" } },
+    }),
+  ]);
+
+  return {
+    statistics: {
+      total,
+      new: newCount,
+      inProgress,
+      resolved,
+    },
+    recentEnquiries,
+    serviceBreakdown: serviceBreakdown.map((item) => ({
+      service: item.service,
+      count: item._count._all,
+    })),
+  };
+}
+
+export async function getEnquiries(options: EnquiryListOptions) {
+  const { page, limit, search, status, service, sortBy, sortOrder } = options;
+
+  const where = {
+    ...(status ? { status } : {}),
+    ...(service ? { service } : {}),
+    ...(search
+      ? {
+          OR: [
+            { fullName: { contains: search } },
+            { email: { contains: search } },
+            { phone: { contains: search } },
+            { company: { contains: search } },
+          ],
+        }
+      : {}),
+  };
+
+  const orderBy =
+    sortBy === "fullName"
+      ? { fullName: sortOrder }
+      : sortBy === "updatedAt"
+        ? { updatedAt: sortOrder }
+        : { createdAt: sortOrder };
+
+  const [items, total] = await prisma.$transaction([
+    prisma.enquiry.findMany({
+      where,
+      orderBy,
+      skip: (page - 1) * limit,
+      take: limit,
+      select: {
+        id: true,
+        fullName: true,
+        email: true,
+        phone: true,
+        company: true,
+        service: true,
+        status: true,
+        createdAt: true,
+        updatedAt: true,
+      },
+    }),
+    prisma.enquiry.count({ where }),
+  ]);
+
+  return {
+    items,
+    pagination: {
+      page,
+      limit,
+      total,
+      totalPages: Math.ceil(total / limit),
+    },
+  };
+}
+
+export async function getEnquiryById(id: string) {
+  return prisma.enquiry.findUnique({
+    where: { id },
+    include: {
+      notes: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          content: true,
+          createdAt: true,
+          updatedAt: true,
+          admin: {
+            select: {
+              id: true,
+              name: true,
+              email: true,
+            },
+          },
+        },
+      },
+      activities: {
+        orderBy: { createdAt: "desc" },
+        select: {
+          id: true,
+          action: true,
+          description: true,
+          oldStatus: true,
+          newStatus: true,
+          createdAt: true,
+          admin: {
+            select: {
+              id: true,
+              name: true,
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+export async function updateEnquiryStatus(
+  enquiryId: string,
+  adminId: string,
+  newStatus: EnquiryStatus,
+) {
+  return prisma.$transaction(async (transaction) => {
+    const existing = await transaction.enquiry.findUnique({
+      where: { id: enquiryId },
+      select: { id: true, status: true },
+    });
+
+    if (!existing) {
+      return null;
+    }
+
+    if (existing.status === newStatus) {
+      return {
+        unchanged: true as const,
+        enquiry: existing,
+      };
+    }
+
+    const updated = await transaction.enquiry.update({
+      where: { id: enquiryId },
+      data: { status: newStatus },
+      select: {
+        id: true,
+        status: true,
+        updatedAt: true,
+      },
+    });
+
+    await transaction.enquiryActivity.create({
+      data: {
+        action: "STATUS_CHANGED",
+        description: `Enquiry status changed from ${existing.status} to ${newStatus}.`,
+        oldStatus: existing.status,
+        newStatus,
+        enquiryId,
+        adminId,
+      },
+    });
+
+    return {
+      unchanged: false as const,
+      enquiry: updated,
+    };
+  });
+}
+
+export async function addEnquiryNote(
+  enquiryId: string,
+  adminId: string,
+  content: string,
+) {
+  return prisma.$transaction(async (transaction) => {
+    const enquiry = await transaction.enquiry.findUnique({
+      where: { id: enquiryId },
+      select: { id: true },
+    });
+
+    if (!enquiry) {
+      return null;
+    }
+
+    const note = await transaction.enquiryNote.create({
+      data: {
+        content,
+        enquiryId,
+        adminId,
+      },
+      select: {
+        id: true,
+        content: true,
+        createdAt: true,
+        admin: {
+          select: {
+            id: true,
+            name: true,
+            email: true,
+          },
+        },
+      },
+    });
+
+    await transaction.enquiryActivity.create({
+      data: {
+        action: "NOTE_ADDED",
+        description: "An internal note was added to this enquiry.",
+        enquiryId,
+        adminId,
+      },
+    });
+
+    return note;
+  });
+}
+
+
+========== src\controllers\admin.controller.ts ==========
+import type { Request, Response, NextFunction } from "express";
+import { z } from "zod";
+import { EnquiryStatus } from "../generated/prisma/client.js";
+import {
+  getDashboardData,
+  getEnquiries,
+  getEnquiryById,
+  updateEnquiryStatus,
+  addEnquiryNote,
+} from "../services/admin.service.js";
+
+const enquiryQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(100).default(10),
+  search: z.string().trim().max(191).optional(),
+  status: z.nativeEnum(EnquiryStatus).optional(),
+  service: z.string().trim().max(100).optional(),
+  sortBy: z.enum(["createdAt", "updatedAt", "fullName"]).default("createdAt"),
+  sortOrder: z.enum(["asc", "desc"]).default("desc"),
+});
+
+const updateStatusSchema = z.object({
+  status: z.nativeEnum(EnquiryStatus),
+});
+
+const createNoteSchema = z.object({
+  content: z.string().trim().min(1).max(5000),
+});
+
+function getParamId(req: Request, res: Response): string | null {
+  const id = req.params.id;
+
+  if (typeof id !== "string" || !id.trim()) {
+    res.status(400).json({
+      success: false,
+      message: "Invalid enquiry ID.",
+    });
+    return null;
+  }
+
+  return id;
+}
+
+export async function getDashboard(
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const dashboard = await getDashboardData();
+
+    res.status(200).json({
+      success: true,
+      data: dashboard,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function listEnquiries(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const parsed = enquiryQuerySchema.safeParse(req.query);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid enquiry filters.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const result = await getEnquiries(parsed.data);
+
+    res.status(200).json({
+      success: true,
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function getEnquiryDetails(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const id = getParamId(req, res);
+    if (!id) return;
+
+    const enquiry = await getEnquiryById(id);
+
+    if (!enquiry) {
+      res.status(404).json({
+        success: false,
+        message: "Enquiry not found.",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      data: enquiry,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function changeEnquiryStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const id = getParamId(req, res);
+    if (!id) return;
+
+    const parsed = updateStatusSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid enquiry status.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const adminId = req.admin?.id;
+
+    if (!adminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+      return;
+    }
+
+    const result = await updateEnquiryStatus(id, adminId, parsed.data.status);
+
+    if (!result) {
+      res.status(404).json({
+        success: false,
+        message: "Enquiry not found.",
+      });
+      return;
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "Enquiry status updated successfully.",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+export async function createEnquiryNote(
+  req: Request,
+  res: Response,
+  next: NextFunction,
+) {
+  try {
+    const id = getParamId(req, res);
+    if (!id) return;
+
+    const parsed = createNoteSchema.safeParse(req.body);
+
+    if (!parsed.success) {
+      res.status(400).json({
+        success: false,
+        message: "Invalid note content.",
+        errors: parsed.error.flatten(),
+      });
+      return;
+    }
+
+    const adminId = req.admin?.id;
+
+    if (!adminId) {
+      res.status(401).json({
+        success: false,
+        message: "Authentication required.",
+      });
+      return;
+    }
+
+    const result = await addEnquiryNote(id, adminId, parsed.data.content);
+
+    if (!result) {
+      res.status(404).json({
+        success: false,
+        message: "Enquiry not found.",
+      });
+      return;
+    }
+
+    res.status(201).json({
+      success: true,
+      message: "Note added successfully.",
+      data: result,
+    });
+  } catch (error) {
+    next(error);
+  }
+}
+
+
+========== src\routes\admin.routes.ts ==========
+import { Router } from "express";
+
+import {
+  changeEnquiryStatus,
+  createEnquiryNote,
+  getDashboard,
+  getEnquiryDetails,
+  listEnquiries,
+} from "../controllers/admin.controller.js";
+
+import {
+  addAdministrator,
+  changeAdministratorStatus,
+  getAdministrators,
+  updateOwnPassword,
+  updateOwnProfile,
+} from "../controllers/adminAccount.controller.js";
+
+import {
+  authenticateAdmin,
+  requireRole,
+  verifyAdminOrigin,
+} from "../middleware/authenticateAdmin.js";
+
+const router = Router();
+
+// Every route requires an authenticated administrator.
+router.use(authenticateAdmin);
+
+// Dashboard.
+router.get("/dashboard", getDashboard);
+
+// Administrator management: Super Admin only.
+router.get("/administrators", requireRole("SUPER_ADMIN"), getAdministrators);
+
+router.post(
+  "/administrators",
+  verifyAdminOrigin,
+  requireRole("SUPER_ADMIN"),
+  addAdministrator,
+);
+
+router.patch(
+  "/administrators/:id/status",
+  verifyAdminOrigin,
+  requireRole("SUPER_ADMIN"),
+  changeAdministratorStatus,
+);
+
+// Own profile: available to both administrator roles.
+router.patch("/profile", verifyAdminOrigin, updateOwnProfile);
+
+router.post("/profile/password", verifyAdminOrigin, updateOwnPassword);
+
+// Enquiry management.
+router.get("/enquiries", listEnquiries);
+router.get("/enquiries/:id", getEnquiryDetails);
+
+// Enquiry status and internal notes.
+router.patch("/enquiries/:id/status", verifyAdminOrigin, changeEnquiryStatus);
+
+router.post("/enquiries/:id/notes", verifyAdminOrigin, createEnquiryNote);
+
+export default router;
+

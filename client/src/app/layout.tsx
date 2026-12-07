@@ -1,0 +1,45 @@
+import type { Metadata } from "next";
+import { Inter, Plus_Jakarta_Sans } from "next/font/google";
+import "./globals.css";
+
+const inter = Inter({
+  variable: "--font-inter",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+const plusJakartaSans = Plus_Jakarta_Sans({
+  variable: "--font-plus-jakarta-sans",
+  subsets: ["latin"],
+  display: "swap",
+});
+
+export const metadata: Metadata = {
+  title: {
+    default: "Sagacious Digital | Technology & Digital Solutions",
+    template: "%s | Sagacious Digital",
+  },
+  description:
+    "Explore software, hardware, AI, cloud, mobile and digital marketing solutions from Sagacious Digital.",
+
+  icons: {
+    icon: "/assets/logo/sagacious-symbol.png",
+    shortcut: "/assets/logo/sagacious-symbol.png",
+    apple: "/assets/logo/sagacious-symbol.png",
+  },
+};
+
+export default function RootLayout({
+  children,
+}: Readonly<{
+  children: React.ReactNode;
+}>) {
+  return (
+    <html
+      lang="en"
+      className={`${inter.variable} ${plusJakartaSans.variable} antialiased`}
+    >
+      <body className="min-h-screen flex flex-col font-sans">{children}</body>
+    </html>
+  );
+}

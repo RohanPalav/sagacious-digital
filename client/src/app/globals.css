@@ -1,0 +1,159 @@
+
+@import "tailwindcss";
+
+/* =========================================
+   SAGACIOUS DIGITAL - BRAND DESIGN TOKENS
+========================================= */
+
+:root {
+  /* Primary brand colours */
+  --brand-primary: #087f8c;
+  --brand-accent: #13b8c5;
+
+  /* Supporting colours */
+  --brand-dark: #273746;
+  --brand-background: #eef4f6;
+  --brand-surface: #ffffff;
+
+  /* Text colours */
+  --brand-foreground: #273746;
+  --brand-muted: #64748b;
+
+  /*
+    Font variables are supplied by next/font
+    in the root layout. Do not redefine them here.
+  */
+}
+
+/* =========================================
+   TAILWIND THEME CONFIGURATION
+========================================= */
+
+@theme inline {
+  --color-brand-primary: var(--brand-primary);
+  --color-brand-accent: var(--brand-accent);
+  --color-brand-dark: var(--brand-dark);
+  --color-brand-background: var(--brand-background);
+  --color-brand-surface: var(--brand-surface);
+  --color-brand-foreground: var(--brand-foreground);
+  --color-brand-muted: var(--brand-muted);
+
+  --font-sans: var(--font-inter);
+  --font-heading: var(--font-plus-jakarta-sans);
+}
+
+/* =========================================
+   GLOBAL STYLES
+========================================= */
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  background-color: var(--brand-background);
+  color: var(--brand-foreground);
+  font-family: var(--font-inter), Arial, sans-serif;
+}
+
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
+  font-family: var(--font-plus-jakarta-sans), sans-serif;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
+}
+
+::selection {
+  background-color: var(--brand-accent);
+  color: #ffffff;
+}
+
+/* =========================================
+   ADMIN PANEL - TYPOGRAPHY
+========================================= */
+
+.admin-shell {
+  font-family: var(--font-inter), Arial, sans-serif;
+  color: var(--brand-foreground);
+}
+
+.admin-shell h1,
+.admin-shell h2,
+.admin-shell h3,
+.admin-shell h4,
+.admin-shell h5,
+.admin-shell h6 {
+  font-family: var(--font-plus-jakarta-sans), sans-serif;
+}
+
+/*
+  Increase small and standard text sizes across
+  admin pages without changing the public site.
+*/
+
+.admin-shell .text-xs {
+  font-size: 0.8125rem;
+  line-height: 1.35rem;
+}
+
+.admin-shell .text-sm {
+  font-size: 0.9375rem;
+  line-height: 1.5rem;
+}
+
+/* Improve readability of very small labels. */
+
+.admin-shell [class~="text-[10px]"] {
+  font-size: 0.75rem;
+  line-height: 1.2rem;
+}
+
+.admin-shell [class~="text-[11px]"] {
+  font-size: 0.8125rem;
+  line-height: 1.25rem;
+}
+
+/* =========================================
+   ADMIN PANEL - INTERACTIONS
+========================================= */
+
+/* Consistent, smooth button interactions. */
+
+.admin-shell button {
+  transition:
+    transform 250ms ease,
+    box-shadow 250ms ease,
+    background-color 250ms ease,
+    border-color 250ms ease,
+    color 250ms ease;
+}
+
+.admin-shell button:not(:disabled):hover {
+  box-shadow: 0 5px 16px rgba(8, 127, 140, 0.12);
+}
+
+.admin-shell button:not(:disabled):active {
+  transform: scale(0.97);
+}
+
+/* Respect users who prefer reduced motion. */
+
+@media (prefers-reduced-motion: reduce) {
+  .admin-shell *,
+  .admin-shell *::before,
+  .admin-shell *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
